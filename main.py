@@ -1,5 +1,5 @@
 """
-main.py — Backend principal de APD Monitor
+main.py — APD Monitor (sin Playwright, compatible con Railway)
 """
 
 import os
@@ -7,6 +7,7 @@ import json
 import sqlite3
 import hashlib
 import smtplib
+import httpx
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from datetime import datetime
@@ -15,19 +16,24 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Form, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-DB_PATH = Path(os.environ.get("DB_PATH", "apd.db"))
-BREVO_USER = os.environ.get("BREVO_USER", "")        # tu email registrado en Brevo
-BREVO_SMTP_KEY = os.environ.get("BREVO_SMTP_KEY", "") # SMTP key de Brevo (no la API key)
-EMAIL_FROM = os.environ.get("EMAIL_FROM", "APD Monitor <tu@email.com>")
+DB_PATH     = Path(os.environ.get("DB_PATH", "apd.db"))
+BREVO_USER  = os.environ.get("BREVO_USER", "")
+BREVO_SMTP_KEY = os.environ.get("BREVO_SMTP_KEY", "")
+EMAIL_FROM  = os.environ.get("EMAIL_FROM", "APD Monitor <no-reply@apd-monitor.com>")
 SCRAPE_INTERVAL_HOURS = int(os.environ.get("SCRAPE_INTERVAL_HOURS", "2"))
-APD_URL = "http://servicios.abc.gov.ar/actos.publicos.digitales/"
+APD_URL     = "http://servicios.abc.gov.ar/actos.publicos.digitales/"
+
+APD_API_CANDIDATES = [
+    "http://servicios.abc.gov.ar/actos.publicos.digitales/api/ofertas",
+    "http://servicios.abc.gov.ar/actos.publicos.digitales/api/ofertas.json",
+    "http://servicios.abc.gov.ar/actos.publicos.digitales/data/ofertas.json",
+]
 
 # ---------------------------------------------------------------------------
 # Base de datos
@@ -36,17 +42,17 @@ def init_db():
     con = sqlite3.connect(DB_PATH)
     con.execute("""
         CREATE TABLE IF NOT EXISTS alertas (
-            id      INTEGER PRIMARY KEY AUTOINCREMENT,
-            email   TEXT NOT NULL,
-            nivel   TEXT,
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            email    TEXT NOT NULL,
+            nivel    TEXT,
             distrito TEXT,
-            cargo   TEXT,
-            creada  TEXT DEFAULT (datetime('now'))
+            cargo    TEXT,
+            creada   TEXT DEFAULT (datetime('now'))
         )
     """)
     con.execute("""
         CREATE TABLE IF NOT EXISTS ofertas_vistas (
-            ige     TEXT PRIMARY KEY,
+            ige      TEXT PRIMARY KEY,
             vista_en TEXT DEFAULT (datetime('now'))
         )
     """)
@@ -79,62 +85,67 @@ def agregar_log(msg: str):
 # Scraper
 # ---------------------------------------------------------------------------
 def scrape_apd() -> list[dict]:
-    """Extrae ofertas del APD usando Playwright."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; APDMonitor/1.0)",
+        "Accept": "application/json, text/html",
+        "Referer": APD_URL,
+    }
+
+    for url in APD_API_CANDIDATES:
+        try:
+            r = httpx.get(url, headers=headers, timeout=10, follow_redirects=True)
+            if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
+                data = r.json()
+                ofertas = data if isinstance(data, list) else data.get("ofertas") or data.get("data") or []
+                if ofertas:
+                    agregar_log(f"API encontrada: {url} — {len(ofertas)} ofertas")
+                    return normalizar(ofertas)
+        except Exception:
+            continue
+
     try:
-        from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
-    except ImportError:
-        agregar_log("Playwright no instalado — usando datos de ejemplo")
-        return datos_ejemplo()
-
-    ofertas = []
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            page.goto(APD_URL, timeout=30000)
-
-            try:
-                page.wait_for_selector(
-                    "table tbody tr, [class*='oferta'], [class*='resultado']",
-                    timeout=15000
-                )
-            except PWTimeout:
-                pass
-
-            ofertas = page.evaluate("""
-                () => {
-                    const res = [];
-                    document.querySelectorAll('table tbody tr').forEach(fila => {
-                        const celdas = fila.querySelectorAll('td');
-                        if (celdas.length >= 3) {
-                            const get = i => celdas[i]?.innerText.trim() || '';
-                            res.push({
-                                ige:      get(0),
-                                distrito: get(1),
-                                nivel:    get(2),
-                                cargo:    get(3),
-                                escuela:  get(4),
-                                cierre:   get(5),
-                                estado:   get(6),
-                            });
-                        }
-                    });
-                    return res;
-                }
-            """)
-            browser.close()
+        import re
+        r = httpx.get(APD_URL, headers=headers, timeout=15, follow_redirects=True)
+        if r.status_code == 200:
+            for patron in [
+                r'window\.__INITIAL_STATE__\s*=\s*({.*?});',
+                r'window\.ofertas\s*=\s*(\[.*?\]);',
+                r'var ofertas\s*=\s*(\[.*?\]);',
+            ]:
+                m = re.search(patron, r.text, re.DOTALL)
+                if m:
+                    data = json.loads(m.group(1))
+                    ofertas = data if isinstance(data, list) else data.get("ofertas", [])
+                    if ofertas:
+                        agregar_log(f"Datos encontrados en HTML — {len(ofertas)} ofertas")
+                        return normalizar(ofertas)
     except Exception as e:
-        agregar_log(f"Error en scraper: {e}")
-        return datos_ejemplo()
+        agregar_log(f"Error al acceder al APD: {e}")
 
-    return [o for o in ofertas if o.get("ige")]
+    agregar_log("APD usa JS dinámico — mostrando datos de ejemplo hasta configurar scraper completo")
+    return datos_ejemplo()
+
+
+def normalizar(ofertas: list) -> list[dict]:
+    resultado = []
+    for o in ofertas:
+        if isinstance(o, dict):
+            resultado.append({
+                "ige":      o.get("ige") or o.get("id") or o.get("codigo") or "",
+                "distrito": o.get("distrito") or o.get("district") or "",
+                "nivel":    o.get("nivel") or o.get("rama") or o.get("level") or "",
+                "cargo":    o.get("cargo") or o.get("position") or o.get("puesto") or "",
+                "escuela":  o.get("escuela") or o.get("establecimiento") or o.get("school") or "",
+                "cierre":   o.get("cierre") or o.get("fecha_cierre") or o.get("close_date") or "",
+                "estado":   o.get("estado") or o.get("status") or "PUBLICADA",
+            })
+    return resultado
 
 
 def datos_ejemplo() -> list[dict]:
-    """Datos de muestra para desarrollo/demo."""
     return [
-        {"ige": f"APD-DEMO-{i:05d}", "distrito": d, "nivel": n,
-         "cargo": c, "escuela": f"EP N° {i} — {d}", "cierre": "2026-03-25 07:30", "estado": "PUBLICADA"}
+        {"ige": f"DEMO-{i:04d}", "distrito": d, "nivel": n, "cargo": c,
+         "escuela": f"Escuela N° {i} — {d}", "cierre": "2026-03-28 07:30", "estado": "PUBLICADA"}
         for i, (d, n, c) in enumerate([
             ("La Plata", "PRIMARIA", "Maestro de Grado"),
             ("Merlo", "PRIMARIA", "Maestro de Grado"),
@@ -166,7 +177,7 @@ def detectar_nuevas(ofertas: list[dict]) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Email
+# Email via Brevo
 # ---------------------------------------------------------------------------
 def construir_html(alerta: dict, ofertas: list[dict]) -> str:
     filtros = " · ".join(filter(None, [alerta.get("nivel"), alerta.get("distrito"), alerta.get("cargo")])) or "Todos los cargos"
@@ -186,7 +197,7 @@ def construir_html(alerta: dict, ofertas: list[dict]) -> str:
         <p style="color:#B5D4F4;margin:4px 0 0;font-size:13px">{datetime.now():%d/%m/%Y %H:%M} · {filtros}</p>
       </div>
       <div style="padding:20px 24px;background:#f9f9f9">
-        <p style="margin:0 0 16px">Hay <strong>{len(ofertas)} oferta(s) nueva(s)</strong> que coinciden con tu alerta.</p>
+        <p>Hay <strong>{len(ofertas)} oferta(s) nueva(s)</strong> que coinciden con tu alerta.</p>
         <table style="width:100%;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden">
           <thead><tr style="background:#f0f4f8">
             <th style="padding:8px 12px;text-align:left;font-size:12px;color:#666">Cargo</th>
@@ -201,9 +212,7 @@ def construir_html(alerta: dict, ofertas: list[dict]) -> str:
           <a href="{APD_URL}" style="background:#185FA5;color:#fff;padding:10px 24px;border-radius:6px;text-decoration:none;font-size:14px">Ver en el APD</a>
         </div>
       </div>
-      <p style="font-size:11px;color:#aaa;text-align:center;padding:12px">
-        APD Monitor · <a href="{{unsubscribe_url}}" style="color:#aaa">Cancelar alerta</a>
-      </p>
+      <p style="font-size:11px;color:#aaa;text-align:center;padding:12px">APD Monitor</p>
     </div>"""
 
 
@@ -223,25 +232,21 @@ def enviar_email(destinatario: str, asunto: str, html: str):
 
 
 # ---------------------------------------------------------------------------
-# Ciclo principal del monitor
+# Ciclo principal
 # ---------------------------------------------------------------------------
 def ciclo_monitor():
     agregar_log("Iniciando ciclo de monitoreo...")
     ofertas = scrape_apd()
-    agregar_log(f"Extraídas {len(ofertas)} ofertas del APD")
-
     nuevas = detectar_nuevas(ofertas)
-    agregar_log(f"{len(nuevas)} oferta(s) nueva(s) detectadas")
-
+    agregar_log(f"{len(nuevas)} oferta(s) nueva(s) de {len(ofertas)} totales")
     if not nuevas:
         return
 
     con = get_con()
-    alertas = con.execute("SELECT * FROM alertas").fetchall()
+    alertas = [dict(r) for r in con.execute("SELECT * FROM alertas").fetchall()]
     con.close()
 
     for alerta in alertas:
-        alerta = dict(alerta)
         coincidencias = [
             o for o in nuevas
             if (not alerta.get("nivel")    or alerta["nivel"].upper()    in o.get("nivel","").upper())
@@ -274,20 +279,23 @@ async def lifespan(app: FastAPI):
     scheduler.shutdown()
 
 app = FastAPI(lifespan=lifespan)
-app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     con = get_con()
-    logs = con.execute("SELECT * FROM log ORDER BY id DESC LIMIT 10").fetchall()
-    total_alertas = con.execute("SELECT COUNT(*) FROM alertas").fetchone()[0]
+    logs = [dict(r) for r in con.execute("SELECT * FROM log ORDER BY id DESC LIMIT 15").fetchall()]
+    alertas_list = [dict(r) for r in con.execute("SELECT * FROM alertas ORDER BY id DESC").fetchall()]
     con.close()
     return templates.TemplateResponse("index.html", {
         "request": request,
         "logs": logs,
-        "total_alertas": total_alertas,
+        "alertas_list": alertas_list,
+        "total_alertas": len(alertas_list),
+        "ok": request.query_params.get("ok"),
+        "cancelada": request.query_params.get("cancelada"),
+        "ejecutado": request.query_params.get("ejecutado"),
     })
 
 
@@ -301,7 +309,6 @@ async def nueva_alerta(
     if "@" not in email:
         raise HTTPException(400, "Email inválido")
     con = get_con()
-    # Evitar duplicados exactos
     existe = con.execute(
         "SELECT id FROM alertas WHERE email=? AND nivel=? AND distrito=? AND cargo=?",
         (email, nivel, distrito, cargo)
@@ -312,7 +319,7 @@ async def nueva_alerta(
             (email, nivel or None, distrito or None, cargo or None)
         )
         con.commit()
-        agregar_log(f"Nueva alerta registrada: {email} · {nivel or 'todos'} · {distrito or 'todos'} · {cargo or 'todos'}")
+        agregar_log(f"Nueva alerta: {email} · {nivel or 'todos'} · {distrito or 'todos'} · {cargo or 'todos'}")
     con.close()
     return RedirectResponse("/?ok=1", status_code=303)
 
@@ -328,14 +335,12 @@ async def cancelar_alerta(alerta_id: int):
 
 @app.post("/admin/ejecutar")
 async def ejecutar_ahora():
-    """Endpoint para forzar una ejecución inmediata del scraper."""
     ciclo_monitor()
     return RedirectResponse("/?ejecutado=1", status_code=303)
 
 
 @app.get("/filtros")
 async def get_filtros():
-    """Devuelve los distritos y cargos disponibles (desde el último scrape)."""
     filtros_file = Path("filtros.json")
     if filtros_file.exists():
         return json.loads(filtros_file.read_text())
