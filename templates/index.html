@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APD Monitor — Alertas de cargos docentes</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f5f6f8;
+      color: #222;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #185FA5;
+      color: #fff;
+      padding: 18px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { font-size: 18px; font-weight: 600; }
+    header p  { font-size: 13px; color: #B5D4F4; margin-top: 2px; }
+
+    .container { max-width: 680px; margin: 0 auto; padding: 28px 16px; }
+
+    .card {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 20px 24px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 16px;
+      color: #111;
+    }
+
+    .notice {
+      font-size: 13px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+    .notice.ok      { background: #EAF3DE; color: #27500A; }
+    .notice.info    { background: #E6F1FB; color: #0C447C; }
+
+    .field { margin-bottom: 12px; }
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: #666;
+      margin-bottom: 4px;
+      font-weight: 500;
+    }
+    .field input, .field select {
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 14px;
+      background: #fff;
+      color: #222;
+      appearance: auto;
+    }
+    .field input:focus, .field select:focus {
+      outline: none;
+      border-color: #185FA5;
+      box-shadow: 0 0 0 3px rgba(24,95,165,0.12);
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+    .btn {
+      display: inline-block;
+      padding: 9px 20px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      transition: background 0.15s;
+    }
+    .btn-primary { background: #185FA5; color: #fff; }
+    .btn-primary:hover { background: #0C447C; }
+    .btn-sm {
+      font-size: 12px;
+      padding: 4px 12px;
+      border-radius: 6px;
+      border: 1px solid #e5e7eb;
+      background: #fff;
+      color: #666;
+      cursor: pointer;
+    }
+    .btn-sm:hover { background: #fef2f2; color: #991b1b; border-color: #fca5a5; }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .stat {
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 14px;
+      text-align: center;
+    }
+    .stat .num { font-size: 26px; font-weight: 600; color: #185FA5; }
+    .stat .lbl { font-size: 12px; color: #666; margin-top: 2px; }
+
+    .alerta-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding: 12px 0;
+      border-bottom: 1px solid #f3f4f6;
+      gap: 12px;
+    }
+    .alerta-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .alerta-email { font-size: 13px; font-weight: 500; }
+    .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+    .tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 20px;
+      background: #f3f4f6;
+      color: #555;
+    }
+    .tag.nivel    { background: #E6F1FB; color: #0C447C; }
+    .tag.distrito { background: #EAF3DE; color: #27500A; }
+    .tag.cargo    { background: #FAEEDA; color: #633806; }
+    .tag.todos    { background: #f3f4f6; color: #888; font-style: italic; }
+
+    .empty { text-align: center; padding: 24px 0; color: #aaa; font-size: 14px; }
+
+    .log-entry {
+      font-size: 12px;
+      font-family: monospace;
+      color: #555;
+      padding: 3px 0;
+      border-bottom: 1px solid #f3f4f6;
+    }
+    .log-entry:last-child { border-bottom: none; }
+    .log-fecha { color: #999; margin-right: 8px; }
+
+    footer {
+      text-align: center;
+      font-size: 12px;
+      color: #aaa;
+      padding: 24px 0;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>APD Monitor</h1>
+    <p>Alertas automáticas de cargos docentes — DGCyE Provincia de Buenos Aires</p>
+  </div>
+</header>
+
+<div class="container">
+
+  {% if request.query_params.get('ok') %}
+  <div class="notice ok">Alerta registrada correctamente. Te avisamos en cuanto haya novedades.</div>
+  {% endif %}
+  {% if request.query_params.get('cancelada') %}
+  <div class="notice info">Alerta cancelada.</div>
+  {% endif %}
+  {% if request.query_params.get('ejecutado') %}
+  <div class="notice ok">Scraper ejecutado. Revisá el log para ver el resultado.</div>
+  {% endif %}
+
+  <div class="stats">
+    <div class="stat">
+      <div class="num">{{ total_alertas }}</div>
+      <div class="lbl">Alertas activas</div>
+    </div>
+    <div class="stat">
+      <div class="num" id="statDistritos">—</div>
+      <div class="lbl">Distritos</div>
+    </div>
+    <div class="stat">
+      <div class="num" id="statCargos">—</div>
+      <div class="lbl">Tipos de cargo</div>
+    </div>
+  </div>
+
+  <!-- Formulario nueva alerta -->
+  <div class="card">
+    <h2>Suscribirse a alertas</h2>
+    <form method="POST" action="/alertas/nueva">
+      <div class="field">
+        <label>Tu email</label>
+        <input type="email" name="email" placeholder="tu@email.com" required />
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label>Nivel</label>
+          <select name="nivel" id="selNivel">
+            <option value="">Todos los niveles</option>
+            <option value="PRIMARIA">Primaria</option>
+            <option value="SECUNDARIA">Secundaria</option>
+            <option value="INICIAL">Inicial</option>
+            <option value="ESPECIAL">Especial</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Distrito</label>
+          <select name="distrito" id="selDistrito">
+            <option value="">Todos los distritos</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Cargo</label>
+        <select name="cargo" id="selCargo">
+          <option value="">Todos los cargos</option>
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary">Recibir alertas</button>
+    </form>
+  </div>
+
+  <!-- Alertas activas -->
+  <div class="card">
+    <h2>Alertas registradas</h2>
+    <div id="listaAlertas">
+      {% if alertas_list %}
+        {% for a in alertas_list %}
+        <div class="alerta-item">
+          <div>
+            <div class="alerta-email">{{ a.email }}</div>
+            <div class="tags">
+              {% if a.nivel %}<span class="tag nivel">{{ a.nivel }}</span>{% else %}<span class="tag todos">todos los niveles</span>{% endif %}
+              {% if a.distrito %}<span class="tag distrito">{{ a.distrito }}</span>{% else %}<span class="tag todos">todos los distritos</span>{% endif %}
+              {% if a.cargo %}<span class="tag cargo">{{ a.cargo }}</span>{% else %}<span class="tag todos">todos los cargos</span>{% endif %}
+            </div>
+          </div>
+          <a href="/alertas/cancelar/{{ a.id }}" class="btn-sm">Cancelar</a>
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="empty">Nadie suscripto todavía.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="card">
+    <h2 style="display:flex; justify-content:space-between; align-items:center;">
+      Actividad reciente
+      <form method="POST" action="/admin/ejecutar" style="margin:0">
+        <button type="submit" class="btn-sm">Ejecutar ahora</button>
+      </form>
+    </h2>
+    {% if logs %}
+      {% for l in logs %}
+      <div class="log-entry">
+        <span class="log-fecha">{{ l.fecha }}</span>{{ l.mensaje }}
+      </div>
+      {% endfor %}
+    {% else %}
+      <div class="empty">Sin actividad registrada aún.</div>
+    {% endif %}
+  </div>
+
+</div>
+
+<footer>
+  APD Monitor — Los datos provienen de <a href="http://servicios.abc.gov.ar/actos.publicos.digitales/" target="_blank" style="color:#aaa">servicios.abc.gov.ar</a>
+</footer>
+
+<script>
+fetch('/filtros')
+  .then(r => r.json())
+  .then(data => {
+    const selD = document.getElementById('selDistrito');
+    const selC = document.getElementById('selCargo');
+
+    if (data.distritos && data.distritos.length) {
+      data.distritos.forEach(d => {
+        const o = document.createElement('option');
+        o.value = o.textContent = d;
+        selD.appendChild(o);
+      });
+      document.getElementById('statDistritos').textContent = data.distritos.length;
+    }
+
+    if (data.cargos && data.cargos.length) {
+      data.cargos.forEach(c => {
+        const o = document.createElement('option');
+        o.value = o.textContent = c;
+        selC.appendChild(o);
+      });
+      document.getElementById('statCargos').textContent = data.cargos.length;
+    }
+  });
+</script>
+
+</body>
+</html>
