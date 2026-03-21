@@ -29,11 +29,7 @@ EMAIL_FROM  = os.environ.get("EMAIL_FROM", "APD Monitor <no-reply@apd-monitor.co
 SCRAPE_INTERVAL_HOURS = int(os.environ.get("SCRAPE_INTERVAL_HOURS", "2"))
 APD_URL     = "http://servicios.abc.gov.ar/actos.publicos.digitales/"
 
-APD_API_CANDIDATES = [
-    "http://servicios.abc.gov.ar/actos.publicos.digitales/api/ofertas",
-    "http://servicios.abc.gov.ar/actos.publicos.digitales/api/ofertas.json",
-    "http://servicios.abc.gov.ar/actos.publicos.digitales/data/ofertas.json",
-]
+APD_SOLR_URL = "https://servicios3.abc.gob.ar/valoracion.docente/api/apd.oferta.encabezado/select"
 
 # ---------------------------------------------------------------------------
 # Base de datos
@@ -85,45 +81,55 @@ def agregar_log(msg: str):
 # Scraper
 # ---------------------------------------------------------------------------
 def scrape_apd() -> list[dict]:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; APDMonitor/1.0)",
-        "Accept": "application/json, text/html",
-        "Referer": APD_URL,
-    }
-
-    for url in APD_API_CANDIDATES:
-        try:
-            r = httpx.get(url, headers=headers, timeout=10, follow_redirects=True)
-            if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
-                data = r.json()
-                ofertas = data if isinstance(data, list) else data.get("ofertas") or data.get("data") or []
-                if ofertas:
-                    agregar_log(f"API encontrada: {url} — {len(ofertas)} ofertas")
-                    return normalizar(ofertas)
-        except Exception:
-            continue
-
+    """Consulta la API Solr del APD directamente."""
     try:
-        import re
-        r = httpx.get(APD_URL, headers=headers, timeout=15, follow_redirects=True)
-        if r.status_code == 200:
-            for patron in [
-                r'window\.__INITIAL_STATE__\s*=\s*({.*?});',
-                r'window\.ofertas\s*=\s*(\[.*?\]);',
-                r'var ofertas\s*=\s*(\[.*?\]);',
-            ]:
-                m = re.search(patron, r.text, re.DOTALL)
-                if m:
-                    data = json.loads(m.group(1))
-                    ofertas = data if isinstance(data, list) else data.get("ofertas", [])
-                    if ofertas:
-                        agregar_log(f"Datos encontrados en HTML — {len(ofertas)} ofertas")
-                        return normalizar(ofertas)
-    except Exception as e:
-        agregar_log(f"Error al acceder al APD: {e}")
+        params = {
+            "q": "*:*",
+            "rows": "500",
+            "sort": "finoferta desc",
+            "wt": "json",
+            "json.nl": "map",
+        }
+        r = httpx.get(APD_SOLR_URL, params=params, timeout=20,
+                      headers={"User-Agent": "Mozilla/5.0"})
+        data = r.json()
+        docs = data.get("response", {}).get("docs", [])
 
-    agregar_log("APD usa JS dinámico — mostrando datos de ejemplo hasta configurar scraper completo")
-    return datos_ejemplo()
+        if not docs:
+            agregar_log("API Solr no devolvió resultados")
+            return datos_ejemplo()
+
+        agregar_log(f"API Solr devolvió {len(docs)} ofertas")
+
+        # Extraer distritos y cargos únicos para los selectores
+        distritos = sorted({d.get("descdistrito","").title() for d in docs if d.get("descdistrito")})
+        cargos    = sorted({d.get("desccargo","").title()    for d in docs if d.get("desccargo")})
+        niveles   = sorted({d.get("descnivel","").upper()    for d in docs if d.get("descnivel")})
+
+        if distritos or cargos:
+            Path("filtros.json").write_text(json.dumps({
+                "distritos": distritos,
+                "cargos":    cargos,
+                "niveles":   niveles or ["PRIMARIA","SECUNDARIA","INICIAL","ESPECIAL"],
+            }, ensure_ascii=False))
+            agregar_log(f"Filtros actualizados: {len(distritos)} distritos, {len(cargos)} cargos")
+
+        return [
+            {
+                "ige":      str(d.get("ige") or d.get("id") or ""),
+                "distrito": (d.get("descdistrito") or "").title(),
+                "nivel":    (d.get("descnivel")    or "").upper(),
+                "cargo":    (d.get("desccargo")    or "").title(),
+                "escuela":  (d.get("descescuela")  or d.get("nombre_escuela") or "").title(),
+                "cierre":   str(d.get("finoferta") or d.get("fechacierre") or ""),
+                "estado":   (d.get("estado")       or "PUBLICADA").upper(),
+            }
+            for d in docs
+        ]
+
+    except Exception as e:
+        agregar_log(f"Error consultando API Solr: {e}")
+        return datos_ejemplo()
 
 
 def normalizar(ofertas: list) -> list[dict]:
@@ -344,4 +350,45 @@ async def get_filtros():
     filtros_file = Path("filtros.json")
     if filtros_file.exists():
         return json.loads(filtros_file.read_text())
-    return {"distritos": [], "cargos": [], "niveles": ["PRIMARIA", "SECUNDARIA", "INICIAL", "ESPECIAL"]}
+    return {
+        "distritos": [
+            "Adolfo Alsina","Adolfo Gonzales Chaves","Alberti","Almirante Brown",
+            "Arrecifes","Avellaneda","Ayacucho","Azul","Bahía Blanca","Balcarce",
+            "Baradero","Benito Juárez","Berazategui","Berisso","Bolívar","Bragado",
+            "Brandsen","Campana","Cañuelas","Capitán Sarmiento","Carlos Casares",
+            "Carlos Tejedor","Carmen de Areco","Castelli","Chacabuco","Chascomús",
+            "Chivilcoy","Colón","Coronel Dorrego","Coronel Pringles","Coronel Rosales",
+            "Coronel Suárez","Daireaux","Dolores","Ensenada","Escobar",
+            "Esteban Echeverría","Exaltación de la Cruz","Ezeiza","Florencio Varela",
+            "Florentino Ameghino","General Alvarado","General Alvear","General Arenales",
+            "General Belgrano","General Guido","General Juan Madariaga","General La Madrid",
+            "General Las Heras","General Lavalle","General Paz","General Pinto",
+            "General Pueyrredón","General Rodríguez","General San Martín","General Viamonte",
+            "General Villegas","Guaminí","Hipólito Yrigoyen","Hurlingham","Ituzaingó",
+            "José C. Paz","Junín","La Costa","La Matanza","La Plata","Lanús",
+            "Laprida","Las Flores","Leandro N. Alem","Lincoln","Lobería","Lobos",
+            "Lomas de Zamora","Luján","Magdalena","Maipú","Malvinas Argentinas",
+            "Mar Chiquita","Marcos Paz","Mercedes","Merlo","Monte","Monte Hermoso",
+            "Moreno","Morón","Necochea","Nueve de Julio","Olavarría","Patagones",
+            "Pehuajó","Pellegrini","Pergamino","Pila","Pilar","Pinamar",
+            "Presidente Perón","Puán","Punta Indio","Quilmes","Ramallo","Rauch",
+            "Rivadavia","Rojas","Roque Pérez","Saavedra","Saladillo","Salliqueló",
+            "Salto","San Andrés de Giles","San Antonio de Areco","San Cayetano",
+            "San Fernando","San Isidro","San Miguel","San Nicolás","San Pedro",
+            "San Vicente","Suipacha","Tandil","Tapalqué","Tigre","Tordillo",
+            "Tornquist","Trenque Lauquen","Tres Arroyos","Tres de Febrero","Tres Lomas",
+            "25 de Mayo","Vicente López","Villa Gesell","Villarino","Zárate"
+        ],
+        "cargos": [
+            "Maestro de Grado","Maestro de Sección","Maestro Biblioteca",
+            "Maestro Especial Educación Física","Maestro Especial Música",
+            "Maestro Especial Plástica","Maestro Especial Inglés",
+            "Maestro Especial Tecnología","Maestro Recuperación",
+            "Maestro Psicología y Asistencia Social Educativa",
+            "Profesor","Profesor Horas Cátedra","Preceptor",
+            "Secretario","Vicedirector","Director",
+            "Maestro de Educación Especial","Fonoaudiólogo",
+            "Psicólogo","Asistente Social Educacional"
+        ],
+        "niveles": ["PRIMARIA","SECUNDARIA","INICIAL","ESPECIAL","ADULTOS","SUPERIOR"]
+    }
