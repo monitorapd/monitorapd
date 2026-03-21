@@ -348,29 +348,21 @@ async def ejecutar_ahora():
 @app.get("/filtros")
 async def get_filtros():
     """Devuelve distritos, cargos y niveles reales desde la API Solr del APD."""
+    def extraer_facet(campo):
+        url = (
+            f"{APD_SOLR_URL}?q=estado:Publicada&rows=0&wt=json"
+            f"&facet=true&facet.limit=-1&facet.mincount=1&facet.field={campo}"
+        )
+        r = httpx.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+        items = r.json().get("facet_counts", {}).get("facet_fields", {}).get(campo, [])
+        # Solr devuelve [valor, count, valor, count, ...]
+        return sorted([items[i].title() for i in range(0, len(items), 2) if isinstance(items[i], str)])
+
     try:
-        params = {
-            "q": "estado:Publicada",
-            "rows": "0",
-            "wt": "json",
-            "facet": "true",
-            "facet.limit": "-1",
-            "facet.mincount": "1",
-            "facet.field": ["descdistrito", "descripcioncargo", "descnivelmodalidad"],
-        }
-        r = httpx.get(APD_SOLR_URL, params=params, timeout=15,
-                      headers={"User-Agent": "Mozilla/5.0"})
-        facets = r.json().get("facet_counts", {}).get("facet_fields", {})
-
-        def extraer(campo):
-            items = facets.get(campo, [])
-            # Solr devuelve [valor, count, valor, count, ...]
-            return sorted([items[i].title() for i in range(0, len(items), 2) if isinstance(items[i], str)])
-
         return {
-            "distritos": extraer("descdistrito"),
-            "cargos":    extraer("descripcioncargo"),
-            "niveles":   extraer("descnivelmodalidad"),
+            "distritos": extraer_facet("descdistrito"),
+            "cargos":    extraer_facet("descripcioncargo"),
+            "niveles":   extraer_facet("descnivelmodalidad"),
         }
     except Exception as e:
         agregar_log(f"Error cargando filtros: {e}")
