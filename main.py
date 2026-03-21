@@ -347,48 +347,31 @@ async def ejecutar_ahora():
 
 @app.get("/filtros")
 async def get_filtros():
-    filtros_file = Path("filtros.json")
-    if filtros_file.exists():
-        return json.loads(filtros_file.read_text())
-    return {
-        "distritos": [
-            "Adolfo Alsina","Adolfo Gonzales Chaves","Alberti","Almirante Brown",
-            "Arrecifes","Avellaneda","Ayacucho","Azul","Bahía Blanca","Balcarce",
-            "Baradero","Benito Juárez","Berazategui","Berisso","Bolívar","Bragado",
-            "Brandsen","Campana","Cañuelas","Capitán Sarmiento","Carlos Casares",
-            "Carlos Tejedor","Carmen de Areco","Castelli","Chacabuco","Chascomús",
-            "Chivilcoy","Colón","Coronel Dorrego","Coronel Pringles","Coronel Rosales",
-            "Coronel Suárez","Daireaux","Dolores","Ensenada","Escobar",
-            "Esteban Echeverría","Exaltación de la Cruz","Ezeiza","Florencio Varela",
-            "Florentino Ameghino","General Alvarado","General Alvear","General Arenales",
-            "General Belgrano","General Guido","General Juan Madariaga","General La Madrid",
-            "General Las Heras","General Lavalle","General Paz","General Pinto",
-            "General Pueyrredón","General Rodríguez","General San Martín","General Viamonte",
-            "General Villegas","Guaminí","Hipólito Yrigoyen","Hurlingham","Ituzaingó",
-            "José C. Paz","Junín","La Costa","La Matanza","La Plata","Lanús",
-            "Laprida","Las Flores","Leandro N. Alem","Lincoln","Lobería","Lobos",
-            "Lomas de Zamora","Luján","Magdalena","Maipú","Malvinas Argentinas",
-            "Mar Chiquita","Marcos Paz","Mercedes","Merlo","Monte","Monte Hermoso",
-            "Moreno","Morón","Necochea","Nueve de Julio","Olavarría","Patagones",
-            "Pehuajó","Pellegrini","Pergamino","Pila","Pilar","Pinamar",
-            "Presidente Perón","Puán","Punta Indio","Quilmes","Ramallo","Rauch",
-            "Rivadavia","Rojas","Roque Pérez","Saavedra","Saladillo","Salliqueló",
-            "Salto","San Andrés de Giles","San Antonio de Areco","San Cayetano",
-            "San Fernando","San Isidro","San Miguel","San Nicolás","San Pedro",
-            "San Vicente","Suipacha","Tandil","Tapalqué","Tigre","Tordillo",
-            "Tornquist","Trenque Lauquen","Tres Arroyos","Tres de Febrero","Tres Lomas",
-            "25 de Mayo","Vicente López","Villa Gesell","Villarino","Zárate"
-        ],
-        "cargos": [
-            "Maestro de Grado","Maestro de Sección","Maestro Biblioteca",
-            "Maestro Especial Educación Física","Maestro Especial Música",
-            "Maestro Especial Plástica","Maestro Especial Inglés",
-            "Maestro Especial Tecnología","Maestro Recuperación",
-            "Maestro Psicología y Asistencia Social Educativa",
-            "Profesor","Profesor Horas Cátedra","Preceptor",
-            "Secretario","Vicedirector","Director",
-            "Maestro de Educación Especial","Fonoaudiólogo",
-            "Psicólogo","Asistente Social Educacional"
-        ],
-        "niveles": ["PRIMARIA","SECUNDARIA","INICIAL","ESPECIAL","ADULTOS","SUPERIOR"]
-    }
+    """Devuelve distritos, cargos y niveles reales desde la API Solr del APD."""
+    try:
+        params = {
+            "q": "estado:Publicada",
+            "rows": "0",
+            "wt": "json",
+            "facet": "true",
+            "facet.limit": "-1",
+            "facet.mincount": "1",
+            "facet.field": ["descdistrito", "descripcioncargo", "descnivelmodalidad"],
+        }
+        r = httpx.get(APD_SOLR_URL, params=params, timeout=15,
+                      headers={"User-Agent": "Mozilla/5.0"})
+        facets = r.json().get("facet_counts", {}).get("facet_fields", {})
+
+        def extraer(campo):
+            items = facets.get(campo, [])
+            # Solr devuelve [valor, count, valor, count, ...]
+            return sorted([items[i].title() for i in range(0, len(items), 2) if isinstance(items[i], str)])
+
+        return {
+            "distritos": extraer("descdistrito"),
+            "cargos":    extraer("descripcioncargo"),
+            "niveles":   extraer("descnivelmodalidad"),
+        }
+    except Exception as e:
+        agregar_log(f"Error cargando filtros: {e}")
+        return {"distritos": [], "cargos": [], "niveles": []}
