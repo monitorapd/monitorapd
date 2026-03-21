@@ -84,9 +84,9 @@ def scrape_apd() -> list[dict]:
     """Consulta la API Solr del APD directamente."""
     try:
         params = {
-            "q": "*:*",
+            "q": "estado:Publicada",
             "rows": "500",
-            "sort": "finoferta desc",
+            "sort": "iniciooferta desc",
             "wt": "json",
             "json.nl": "map",
         }
@@ -102,9 +102,9 @@ def scrape_apd() -> list[dict]:
         agregar_log(f"API Solr devolvió {len(docs)} ofertas")
 
         # Extraer distritos y cargos únicos para los selectores
-        distritos = sorted({d.get("descdistrito","").title() for d in docs if d.get("descdistrito")})
-        cargos    = sorted({d.get("desccargo","").title()    for d in docs if d.get("desccargo")})
-        niveles   = sorted({d.get("descnivel","").upper()    for d in docs if d.get("descnivel")})
+        distritos = sorted({d.get("descdistrito","").title()          for d in docs if d.get("descdistrito")})
+        cargos    = sorted({(d.get("descripcioncargo") or d.get("cargo","")).title() for d in docs if d.get("descripcioncargo") or d.get("cargo")})
+        niveles   = sorted({d.get("descnivelmodalidad","").upper()    for d in docs if d.get("descnivelmodalidad")})
 
         if distritos or cargos:
             Path("filtros.json").write_text(json.dumps({
@@ -118,11 +118,11 @@ def scrape_apd() -> list[dict]:
             {
                 "ige":      str(d.get("ige") or d.get("id") or ""),
                 "distrito": (d.get("descdistrito") or "").title(),
-                "nivel":    (d.get("descnivel")    or "").upper(),
-                "cargo":    (d.get("desccargo")    or "").title(),
-                "escuela":  (d.get("descescuela")  or d.get("nombre_escuela") or "").title(),
-                "cierre":   str(d.get("finoferta") or d.get("fechacierre") or ""),
-                "estado":   (d.get("estado")       or "PUBLICADA").upper(),
+                "nivel":    (d.get("descnivelmodalidad") or "").upper(),
+                "cargo":    (d.get("descripcioncargo") or d.get("cargo") or "").title(),
+                "escuela":  (d.get("escuela") or ""),
+                "cierre":   str(d.get("finoferta") or ""),
+                "estado":   (d.get("estado") or "PUBLICADA").upper(),
             }
             for d in docs
         ]
