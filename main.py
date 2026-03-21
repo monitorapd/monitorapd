@@ -92,7 +92,7 @@ def scrape_apd() -> list[dict]:
         }
         r = httpx.get(APD_SOLR_URL, params=params, timeout=20,
                       headers={"User-Agent": "Mozilla/5.0"})
-        data = r.json()
+        data = json.loads(r.content.decode("iso-8859-1"))
         docs = data.get("response", {}).get("docs", [])
 
         if not docs:
@@ -354,7 +354,8 @@ async def get_filtros():
             f"&facet=true&facet.limit=-1&facet.mincount=1&facet.field={campo}"
         )
         r = httpx.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-        items = r.json().get("facet_counts", {}).get("facet_fields", {}).get(campo, [])
+        data = json.loads(r.content.decode("iso-8859-1"))
+        items = data.get("facet_counts", {}).get("facet_fields", {}).get(campo, [])
         # Solr devuelve [valor, count, valor, count, ...]
         return sorted([items[i].title() for i in range(0, len(items), 2) if isinstance(items[i], str)])
 
