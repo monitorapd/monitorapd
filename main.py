@@ -6,10 +6,8 @@ import os
 import json
 import sqlite3
 import hashlib
-import smtplib
 import httpx
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -23,9 +21,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 # Config
 # ---------------------------------------------------------------------------
 DB_PATH     = Path(os.environ.get("DB_PATH", "apd.db"))
-BREVO_USER  = os.environ.get("BREVO_USER", "")
-BREVO_SMTP_KEY = os.environ.get("BREVO_SMTP_KEY", "")
-EMAIL_FROM  = os.environ.get("EMAIL_FROM", "APD Monitor <no-reply@apd-monitor.com>")
+BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "")
+BREVO_USER    = os.environ.get("BREVO_USER", "no-reply@apd-monitor.com")
 SCRAPE_INTERVAL_HOURS = int(os.environ.get("SCRAPE_INTERVAL_HOURS", "2"))
 APD_URL     = "http://servicios.abc.gov.ar/actos.publicos.digitales/"
 
@@ -223,18 +220,27 @@ def construir_html(alerta: dict, ofertas: list[dict]) -> str:
 
 
 def enviar_email(destinatario: str, asunto: str, html: str):
-    if not BREVO_USER or not BREVO_SMTP_KEY:
-        agregar_log(f"Sin credenciales Brevo — email a {destinatario} no enviado")
+    if not BREVO_API_KEY:
+        agregar_log(f"Sin BREVO_API_KEY — email a {destinatario} no enviado")
         return
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = asunto
-    msg["From"] = EMAIL_FROM
-    msg["To"] = destinatario
-    msg.attach(MIMEText(html, "html"))
-    with smtplib.SMTP("smtp-relay.brevo.com", 587) as s:
-        s.starttls()
-        s.login(BREVO_USER, BREVO_SMTP_KEY)
-        s.sendmail(BREVO_USER, destinatario, msg.as_string())
+    payload = json.dumps({
+        "sender": {"name": "APD Monitor", "email": BREVO_USER or "no-reply@apd-monitor.com"},
+        "to": [{"email": destinatario}],
+        "subject": asunto,
+        "htmlContent": html,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": BREVO_API_KEY,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        if resp.status not in (200, 201):
+            raise Exception(f"Brevo API error {resp.status}")
 
 
 # ---------------------------------------------------------------------------
